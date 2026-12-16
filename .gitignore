@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+
+# Environment & secrets
+.env
+*.key
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+.vscode/
+
+# Large model weights (Sprint 5-6)
+*.pt
+*.onnx
+
+# Local module PDFs, Word drafts, and raw screenshot folders
+*.pdf
+*.docx
+新增資料夾/
+新增資料夾 (2)/
+chart.png
+risk.png
+timeline.png
