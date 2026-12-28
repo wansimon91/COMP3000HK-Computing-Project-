@@ -13,8 +13,8 @@ Features:
 
 from __future__ import annotations
 
-import csv
 import random
+import sys
 import time
 import uuid
 from datetime import datetime, timezone
@@ -24,91 +24,42 @@ import pandas as pd
 import streamlit as st
 from PIL import Image
 
-# ---------------------------------------------------------------------------
-# Paths & Constants
-# ---------------------------------------------------------------------------
 BASE_DIR = Path(__file__).resolve().parent.parent
-DATASET_DIR = BASE_DIR / "dataset"
-METADATA_PATH = DATASET_DIR / "metadata.csv"
-RESULTS_DIR = BASE_DIR / "results"
-RESULTS_CSV = RESULTS_DIR / "human_trials.csv"
+if str(BASE_DIR) not in sys.path:
+    sys.path.insert(0, str(BASE_DIR))
 
-CATEGORY_LABELS = {
-    "ai_glitches": "AI Visual Glitches",
-    "unusual_semantics": "Unusual Semantic Combinations",
-    "control_street": "Control: Traditional Street Objects",
-}
-
-CSV_FIELDNAMES = [
-    "session_id",
-    "timestamp_utc",
-    "test_mode",
-    "trial_index",
-    "challenge_id",
-    "category",
-    "challenge_prompt",
-    "selected_ids",
-    "target_ids",
-    "is_pass",
-    "tile_accuracy_pct",
-    "time_seconds",
-    "pilot_clarity_rating",
-    "pilot_comment",
-]
+from src.captcha_core import (
+    BOT_RESULTS_CSV,
+    CATEGORY_LABELS,
+    DATASET_DIR,
+    HUMAN_CSV_FIELDNAMES,
+    HUMAN_RESULTS_CSV,
+    METADATA_PATH,
+    append_csv_row,
+    build_challenges,
+    grade_selection,
+    load_metadata,
+)
 
 
 # ---------------------------------------------------------------------------
 # Data Helpers
 # ---------------------------------------------------------------------------
 @st.cache_data
-def load_metadata(path: Path) -> pd.DataFrame:
-    if not path.exists():
+def get_cached_metadata(path: Path) -> pd.DataFrame:
+    return load_metadata(path)
+
+
+def load_human_results() -> pd.DataFrame:
+    if not HUMAN_RESULTS_CSV.exists() or HUMAN_RESULTS_CSV.stat().st_size == 0:
+        return pd.DataFrame(columns=HUMAN_CSV_FIELDNAMES)
+    return pd.read_csv(HUMAN_RESULTS_CSV)
+
+
+def load_bot_results() -> pd.DataFrame:
+    if not BOT_RESULTS_CSV.exists() or BOT_RESULTS_CSV.stat().st_size == 0:
         return pd.DataFrame()
-    df = pd.read_csv(path)
-    df["is_target"] = df["is_target"].astype(str).str.strip().str.lower().isin(["true", "1", "yes"])
-    if "is_placeholder" in df.columns:
-        df["is_placeholder"] = (
-            df["is_placeholder"].astype(str).str.strip().str.lower().isin(["true", "1", "yes"])
-        )
-    else:
-        df["is_placeholder"] = False
-    return df
-
-
-def build_challenges(df: pd.DataFrame) -> list[dict]:
-    """Group metadata rows into valid 3x3 (9-tile) challenges."""
-    challenges = []
-    for challenge_id, group in df.groupby("challenge_id", sort=False):
-        if len(group) < 9:
-            continue
-        tiles = group.head(9).to_dict(orient="records")
-        challenges.append(
-            {
-                "challenge_id": str(challenge_id),
-                "category": str(tiles[0]["category"]),
-                "challenge_prompt": str(tiles[0]["challenge_prompt"]),
-                "has_placeholders": any(t.get("is_placeholder", False) for t in tiles),
-                "tiles": tiles,
-            }
-        )
-    return challenges
-
-
-def append_trial_result(row: dict) -> None:
-    """Immediately append a single trial record to CSV to prevent data loss."""
-    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
-    file_exists = RESULTS_CSV.exists() and RESULTS_CSV.stat().st_size > 0
-    with RESULTS_CSV.open("a", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=CSV_FIELDNAMES)
-        if not file_exists:
-            writer.writeheader()
-        writer.writerow(row)
-
-
-def load_results() -> pd.DataFrame:
-    if not RESULTS_CSV.exists() or RESULTS_CSV.stat().st_size == 0:
-        return pd.DataFrame(columns=CSV_FIELDNAMES)
-    return pd.read_csv(RESULTS_CSV)
+    return pd.read_csv(BOT_RESULTS_CSV)
 
 
 # ---------------------------------------------------------------------------
@@ -177,11 +128,24 @@ def render_test_tab(challenges: list[dict]) -> None:
             """
         )
 
-        if any(c["has_placeholders"] for c in challenges):
-            st.info(
-                "Note: Placeholder images are currently loaded for UI testing/demo. "
-                "Replace them with your generated AI and control images before running the real experiment."
+        real_challenges = [c for c in challenges if not c["has_placeholders"]]
+        placeholder_challenges = [c for c in challenges if c["has_placeholders"]]
+
+        include_incomplete = False
+        if placeholder_challenges and real_challenges:
+            include_incomplete = st.checkbox(
+                f"Include {len(placeholder_challenges)} incomplete puzzle(s) that still contain placeholder tiles (for layout testing)",
+                value=False,
             )
+            active_challenges = challenges if include_incomplete else real_challenges
+            st.caption(f"Ready for this session: {len(active_challenges)} complete 3×3 puzzle(s).")
+        else:
+            active_challenges = challenges
+            if placeholder_challenges:
+                st.info(
+                    "Note: Placeholder images are currently loaded for UI testing/demo. "
+                    "Replace them with your generated AI and control images before running the real experiment."
+                )
 
         test_mode = st.radio(
             "Select testing mode:",
@@ -196,7 +160,7 @@ def render_test_tab(challenges: list[dict]) -> None:
 
         consent = st.checkbox("I understand that my responses are anonymous and agree to participate.")
         if st.button("Start CAPTCHA Test", type="primary", disabled=not consent):
-            start_new_session(challenges, test_mode)
+            start_new_session(active_challenges, test_mode)
             st.rerun()
         return
 
@@ -285,15 +249,7 @@ def render_test_tab(challenges: list[dict]) -> None:
     st.divider()
     if st.button("Verify & Next", type="primary", use_container_width=True):
         elapsed = round(time.perf_counter() - st.session_state.trial_start_time, 2)
-        target_ids = sorted(str(t["image_id"]) for t in tiles if t["is_target"])
-        selected_sorted = sorted(selected_ids)
-        all_ids = {str(t["image_id"]) for t in tiles}
-
-        is_pass = selected_sorted == target_ids
-        selected_set = set(selected_sorted)
-        target_set = set(target_ids)
-        correct_tiles = len(selected_set & target_set) + len((all_ids - selected_set) & (all_ids - target_set))
-        tile_accuracy_pct = round((correct_tiles / 9.0) * 100.0, 1)
+        grade = grade_selection(tiles, selected_ids)
 
         record = {
             "session_id": st.session_state.session_id,
@@ -303,15 +259,15 @@ def render_test_tab(challenges: list[dict]) -> None:
             "challenge_id": challenge["challenge_id"],
             "category": challenge["category"],
             "challenge_prompt": challenge["challenge_prompt"],
-            "selected_ids": ";".join(selected_sorted),
-            "target_ids": ";".join(target_ids),
-            "is_pass": is_pass,
-            "tile_accuracy_pct": tile_accuracy_pct,
+            "selected_ids": ";".join(grade.selected_ids),
+            "target_ids": ";".join(grade.target_ids),
+            "is_pass": grade.is_pass,
+            "tile_accuracy_pct": grade.tile_accuracy_pct,
             "time_seconds": elapsed,
             "pilot_clarity_rating": pilot_rating,
             "pilot_comment": pilot_comment,
         }
-        append_trial_result(record)
+        append_csv_row(HUMAN_RESULTS_CSV, HUMAN_CSV_FIELDNAMES, record)
         st.session_state.session_results.append(record)
 
         if idx + 1 < total:
@@ -324,52 +280,78 @@ def render_test_tab(challenges: list[dict]) -> None:
 
 def render_analytics_tab() -> None:
     st.subheader("Experiment Results & Quick Analytics")
-    df = load_results()
+    df = load_human_results()
     if df.empty:
-        st.info("No trial records logged yet. Complete a test in the first tab to see live results here.")
-        return
+        st.info("No human trial records logged yet. Complete a test in the first tab to see live results here.")
+    else:
+        df["is_pass"] = df["is_pass"].astype(str).str.lower().isin(["true", "1"])
 
-    df["is_pass"] = df["is_pass"].astype(str).str.lower().isin(["true", "1"])
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("Unique Sessions", df["session_id"].nunique())
+        c2.metric("Total Trials", len(df))
+        c3.metric("Overall Pass Rate", f"{df['is_pass'].mean() * 100:.1f}%")
+        c4.metric("Mean Time", f"{df['time_seconds'].mean():.2f} s")
 
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Unique Sessions", df["session_id"].nunique())
-    c2.metric("Total Trials", len(df))
-    c3.metric("Overall Pass Rate", f"{df['is_pass'].mean() * 100:.1f}%")
-    c4.metric("Mean Time", f"{df['time_seconds'].mean():.2f} s")
-
-    st.markdown("### Performance by CAPTCHA Category")
-    summary = (
-        df.groupby("category", as_index=False)
-        .agg(
-            trials=("is_pass", "count"),
-            pass_rate_pct=("is_pass", lambda s: round(s.mean() * 100, 1)),
-            avg_tile_accuracy_pct=("tile_accuracy_pct", lambda s: round(s.mean(), 1)),
-            avg_time_sec=("time_seconds", lambda s: round(s.mean(), 2)),
+        st.markdown("### Human Performance by CAPTCHA Category")
+        summary = (
+            df.groupby("category", as_index=False)
+            .agg(
+                trials=("is_pass", "count"),
+                pass_rate_pct=("is_pass", lambda s: round(s.mean() * 100, 1)),
+                avg_tile_accuracy_pct=("tile_accuracy_pct", lambda s: round(s.mean(), 1)),
+                avg_time_sec=("time_seconds", lambda s: round(s.mean(), 2)),
+            )
         )
-    )
-    summary["Category Name"] = summary["category"].map(lambda c: CATEGORY_LABELS.get(c, c))
-    st.dataframe(
-        summary[["Category Name", "trials", "pass_rate_pct", "avg_tile_accuracy_pct", "avg_time_sec"]],
-        use_container_width=True,
-        hide_index=True,
-    )
-
-    col_a, col_b = st.columns(2)
-    with col_a:
-        st.markdown("**Pass Rate (%) by Category**")
-        st.bar_chart(summary.set_index("Category Name")["pass_rate_pct"])
-    with col_b:
-        st.markdown("**Average Completion Time (s) by Category**")
-        st.bar_chart(summary.set_index("Category Name")["avg_time_sec"])
-
-    with st.expander("View Raw CSV Log (`results/human_trials.csv`)"):
-        st.dataframe(df, use_container_width=True, hide_index=True)
-        st.download_button(
-            "Download CSV",
-            data=df.to_csv(index=False).encode("utf-8"),
-            file_name="human_trials.csv",
-            mime="text/csv",
+        summary["Category Name"] = summary["category"].map(lambda c: CATEGORY_LABELS.get(c, c))
+        st.dataframe(
+            summary[["Category Name", "trials", "pass_rate_pct", "avg_tile_accuracy_pct", "avg_time_sec"]],
+            use_container_width=True,
+            hide_index=True,
         )
+
+        col_a, col_b = st.columns(2)
+        with col_a:
+            st.markdown("**Pass Rate (%) by Category**")
+            st.bar_chart(summary.set_index("Category Name")["pass_rate_pct"])
+        with col_b:
+            st.markdown("**Average Completion Time (s) by Category**")
+            st.bar_chart(summary.set_index("Category Name")["avg_time_sec"])
+
+        with st.expander("Per-Puzzle Breakdown (`challenge_id`)"):
+            by_puzzle = (
+                df.groupby(["challenge_id", "category"], as_index=False)
+                .agg(
+                    trials=("is_pass", "count"),
+                    pass_rate_pct=("is_pass", lambda s: round(s.mean() * 100, 1)),
+                    avg_time_sec=("time_seconds", lambda s: round(s.mean(), 2)),
+                )
+            )
+            st.dataframe(by_puzzle, use_container_width=True, hide_index=True)
+
+        with st.expander("View Raw Human CSV Log (`results/human_trials.csv`)"):
+            st.dataframe(df, use_container_width=True, hide_index=True)
+            st.download_button(
+                "Download Human CSV",
+                data=df.to_csv(index=False).encode("utf-8"),
+                file_name="human_trials.csv",
+                mime="text/csv",
+            )
+
+    df_bot = load_bot_results()
+    if not df_bot.empty:
+        st.divider()
+        st.markdown("### Automated Bot Evaluation Results (`results/bot_trials.csv`)")
+        df_bot["is_pass"] = df_bot["is_pass"].astype(str).str.lower().isin(["true", "1"])
+        bot_summary = (
+            df_bot.groupby(["bot_model", "category"], as_index=False)
+            .agg(
+                trials=("is_pass", "count"),
+                bypass_rate_pct=("is_pass", lambda s: round(s.mean() * 100, 1)),
+                avg_tile_accuracy_pct=("tile_accuracy_pct", lambda s: round(s.mean(), 1)),
+                avg_latency_sec=("latency_seconds", lambda s: round(s.mean(), 2)),
+            )
+        )
+        st.dataframe(bot_summary, use_container_width=True, hide_index=True)
 
 
 # ---------------------------------------------------------------------------
@@ -386,8 +368,8 @@ def main() -> None:
     st.title("🛡️ AI-Generated Image CAPTCHA Study")
     st.caption("COMP3000HK Computing Project — Human Usability & Bot Resistance Evaluation")
 
-    df_meta = load_metadata(METADATA_PATH)
-    challenges = build_challenges(df_meta)
+    df_meta = get_cached_metadata(METADATA_PATH)
+    challenges = build_challenges(df_meta, exclude_placeholders=False)
 
     tab_test, tab_analytics = st.tabs(["🧪 CAPTCHA Test UI", "📊 Live Results & Analytics"])
     with tab_test:
