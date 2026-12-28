@@ -24,9 +24,11 @@ if str(BASE_DIR) not in sys.path:
 
 from src.bot_solvers import (
     BaseBotSolver,
+    ClipZeroShotSolver,
     GeminiVisionSolver,
     RandomBaselineSolver,
     YoloV8Solver,
+    YoloWorldSolver,
 )
 from src.captcha_core import (
     BOT_CSV_FIELDNAMES,
@@ -40,20 +42,38 @@ from src.captcha_core import (
 )
 
 
-def create_solver(solver_name: str, model_name: str | None) -> BaseBotSolver:
+def create_solver(
+    solver_name: str,
+    model_name: str | None,
+    use_vertex: bool = False,
+    project: str | None = None,
+    location: str = "us-central1",
+) -> BaseBotSolver:
     if solver_name == "random":
         return RandomBaselineSolver()
     if solver_name == "yolo":
         return YoloV8Solver(model_name=model_name or "yolov8n.pt")
+    if solver_name == "yoloworld":
+        return YoloWorldSolver(model_name=model_name or "yolov8s-worldv2.pt")
+    if solver_name == "clip":
+        return ClipZeroShotSolver(model_name=model_name or "ViT-B-32")
     if solver_name == "gemini":
-        return GeminiVisionSolver(model_name=model_name or "gemini-2.5-flash")
+        return GeminiVisionSolver(
+            model_name=model_name or "gemini-2.5-flash",
+            use_vertex=use_vertex,
+            project=project,
+            location=location,
+        )
     raise ValueError(f"Unknown solver: {solver_name}")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Evaluate automated vision bots on AI-image CAPTCHAs.")
-    parser.add_argument("--solver", choices=["random", "yolo", "gemini"], default="random")
+    parser.add_argument("--solver", choices=["random", "yolo", "yoloworld", "clip", "gemini"], default="random")
     parser.add_argument("--model", default=None, help="Optional model name override.")
+    parser.add_argument("--vertex", action="store_true", help="Use Google Cloud Vertex AI with gcloud ADC (no API key needed).")
+    parser.add_argument("--project", default=None, help="Google Cloud Project ID (for --vertex mode).")
+    parser.add_argument("--location", default="us-central1", help="Vertex AI region (default: us-central1).")
     parser.add_argument("--delay", type=float, default=1.0, help="Seconds to sleep between API calls.")
     parser.add_argument("--include-placeholders", action="store_true", help="Include puzzles with placeholder tiles.")
     args = parser.parse_args()
@@ -64,7 +84,13 @@ def main() -> None:
         print("No eligible 9-tile challenges found.")
         return
 
-    solver = create_solver(args.solver, args.model)
+    solver = create_solver(
+        args.solver,
+        args.model,
+        use_vertex=args.vertex,
+        project=args.project,
+        location=args.location,
+    )
     run_id = str(uuid.uuid4())[:8]
     print(f"Running solver='{solver.name}' (run_id={run_id}) across {len(challenges)} challenge(s)...")
 
