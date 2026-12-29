@@ -176,7 +176,13 @@ def render_test_tab(challenges: list[dict]) -> None:
             c2.metric("Pass Rate", f"{pass_rate:.1f}%")
             c3.metric("Avg. Completion Time", f"{avg_time:.2f} s")
 
-            st.caption(f"Anonymous Session ID: `{st.session_state.session_id}` (saved to `results/human_trials.csv`)")
+            st.caption(f"Anonymous Session ID: `{st.session_state.session_id}` (logged to `results/human_trials.csv`)")
+            st.download_button(
+                "Download My Anonymous Result (CSV)",
+                data=results_df.to_csv(index=False).encode("utf-8"),
+                file_name=f"captcha_result_{st.session_state.test_mode}_{st.session_state.session_id}.csv",
+                mime="text/csv",
+            )
 
         if st.button("Start Another Session"):
             st.session_state.started = False

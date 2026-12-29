@@ -1,0 +1,6 @@
+# Dependencies for local automated bot evaluation (Sprint 5-6)
+-r requirements.txt
+ultralytics>=8.2.0
+open_clip_torch>=2.24.0
+ftfy>=6.1.0
+google-genai>=1.0.0
